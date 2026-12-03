@@ -20,11 +20,13 @@ jobs:
             # 3 intentos: un fallo suelto de red no es una caída
             ok=0; for i in 1 2 3; do
               # nada a stderr: el repo es público y sus registros también
+              rm -f /tmp/body
               code=$(curl -s -m 30 --max-filesize 65536 -o /tmp/body -w '%{http_code}' "$u" 2>/dev/null || true)
               [ "$code" = "200" ] && { ok=1; break; }; sleep 20
             done
             if [ $ok = 0 ]; then
-              host=$(printf '%s' "$u" | sed -E 's#^[a-z]+://([^/@]*@)?([^/:?#]+).*#\2#')   # solo el nombre, nunca la clave
+              host=$(printf '%s' "$u" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[/:?#].*##')   # solo el nombre, nunca la clave
+              case "$host" in ''|*[@?=]*) host="(url oculta)";; esac
               detail=$(head -c 600 /tmp/body 2>/dev/null | tr -cd '[:print:]' | sed 's/[<>"\\]//g')
               down="$down<li><b>$host</b> (HTTP $code): $detail</li>"
             fi
