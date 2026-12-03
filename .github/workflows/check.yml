@@ -18,13 +18,17 @@ jobs:
           while read -r u; do
             [ -z "$u" ] && continue
             # 3 intentos: un fallo suelto de red no es una caída
-            ok=0; for i in 1 2 3; do curl -fsS -m 20 "$u" >/dev/null && { ok=1; break; }; sleep 20; done
-            [ $ok = 1 ] || down="$down $u"
+            ok=0; for i in 1 2 3; do
+              body=$(curl -s -m 30 -w '\n%{http_code}' "$u" 2>&1); code=$(echo "$body" | tail -1)
+              [ "$code" = "200" ] && { ok=1; break; }; sleep 20
+            done
+            # en el aviso: el servidor (sin la clave) y lo que ha fallado
+            [ $ok = 1 ] || down="$down<li><b>${u%%\?*}</b> (HTTP $code): $(echo "$body" | head -1 | sed 's/[<>"]//g' | cut -c1-400)</li>"
           done <<< "$URLS"
           if [ -n "$down" ]; then
             # ponytail: avisa en cada pasada mientras siga caído (cada ~10 min); deduplicar si molesta
             curl -s https://api.resend.com/emails -H "Authorization: Bearer $RESEND_KEY" -H 'Content-Type: application/json' \
-              -d "{\"from\":\"Vigilancia AURA <$ALERT_FROM>\",\"to\":[\"$ALERT_TO\"],\"subject\":\"⚠️ Servidor caído\",\"html\":\"<p>No responde desde hace al menos 1 minuto:</p><p>$down</p>\"}"
+              -d "{\"from\":\"Vigilancia AURA <$ALERT_FROM>\",\"to\":[\"$ALERT_TO\"],\"subject\":\"⚠️ Servidor caído\",\"html\":\"<p>Fallo confirmado 3 veces seguidas (1 minuto):</p><ul>$down</ul><p>Si es WhatsApp, el bot no está contestando a los alumnos.</p>\"}"
             exit 1
           fi
           echo "todo responde"
