@@ -1,0 +1,40 @@
+name: check
+on:
+  schedule: [{ cron: '*/10 * * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar servidores
+        env:
+          URLS: ${{ secrets.HEALTH_URLS }}      # una por línea, nunca en el código (repo público)
+          RESEND_KEY: ${{ secrets.RESEND_KEY }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_FROM: ${{ secrets.ALERT_FROM }}
+        run: |
+          down=""
+          while read -r u; do
+            [ -z "$u" ] && continue
+            # 3 intentos: un fallo suelto de red no es una caída
+            ok=0; for i in 1 2 3; do curl -fsS -m 20 "$u" >/dev/null && { ok=1; break; }; sleep 20; done
+            [ $ok = 1 ] || down="$down $u"
+          done <<< "$URLS"
+          if [ -n "$down" ]; then
+            # ponytail: avisa en cada pasada mientras siga caído (cada ~10 min); deduplicar si molesta
+            curl -s https://api.resend.com/emails -H "Authorization: Bearer $RESEND_KEY" -H 'Content-Type: application/json' \
+              -d "{\"from\":\"Vigilancia AURA <$ALERT_FROM>\",\"to\":[\"$ALERT_TO\"],\"subject\":\"⚠️ Servidor caído\",\"html\":\"<p>No responde desde hace al menos 1 minuto:</p><p>$down</p>\"}"
+            exit 1
+          fi
+          echo "todo responde"
+  keepalive:
+    # GitHub apaga los cron de repos públicos tras 60 días sin actividad: un commit al mes lo evita
+    if: github.event.schedule == '*/10 * * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          [ "$(date -u +%d%H%M | cut -c1-5)" = "01000" ] || exit 0
+          date -u > .keepalive && git config user.name bot && git config user.email bot@users.noreply.github.com
+          git add .keepalive && git commit -m keepalive && git push
