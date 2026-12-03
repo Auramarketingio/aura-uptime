@@ -17,24 +17,27 @@ jobs:
           down=""
           while read -r u; do
             [ -z "$u" ] && continue
-            # 3 intentos: un fallo suelto de red no es una caída
-            ok=0; for i in 1 2 3; do
-              # nada a stderr: el repo es público y sus registros también
-              rm -f /tmp/body
-              code=$(curl -s -m 30 --max-filesize 65536 -o /tmp/body -w '%{http_code}' "$u" 2>/dev/null || true)
+            # 3 intentos: un fallo suelto de red no es una caída. Nada a stderr: el repo y sus registros son públicos
+            ok=0; tmp=$(mktemp)
+            for i in 1 2 3; do
+              : > "$tmp"
+              code=$( { curl -s -m 30 -w '\n%{http_code}' "$u" 2>/dev/null || true; } | head -c 65536 > "$tmp.raw"; tail -n1 "$tmp.raw")
+              head -n -1 "$tmp.raw" | head -c 600 | tr -cd '[:print:]' > "$tmp"; rm -f "$tmp.raw"
               [ "$code" = "200" ] && { ok=1; break; }; sleep 20
             done
             if [ $ok = 0 ]; then
-              host=$(printf '%s' "$u" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://##; s#^[^/@]*@##; s#[/:?#].*##')   # solo el nombre, nunca la clave
-              case "$host" in ''|*[@?=]*) host="(url oculta)";; esac
-              detail=$(head -c 600 /tmp/body 2>/dev/null | tr -cd '[:print:]' | sed 's/[<>"\\]//g')
-              down="$down<li><b>$host</b> (HTTP $code): $detail</li>"
+              # solo el nombre del servidor, nunca la clave; si no se puede sacar limpio, no se enseña
+              host=$(printf '%s' "$u" | sed -nE 's#^[A-Za-z][A-Za-z0-9+.-]*://([^/@]*@)*([A-Za-z0-9.-]+)([/:?#].*)?$#\2#p')
+              [ -n "$host" ] || host="(url oculta)"
+              down="$down$host (HTTP ${code:-sin respuesta}): $(cat "$tmp")"$'\n'
             fi
+            rm -f "$tmp"
           done <<< "$URLS"
           if [ -n "$down" ]; then
             # ponytail: avisa en cada pasada mientras siga caído (cada ~10 min); deduplicar si molesta
-            curl -s -o /dev/null https://api.resend.com/emails -H "Authorization: Bearer $RESEND_KEY" -H 'Content-Type: application/json' \
-              -d "{\"from\":\"Vigilancia AURA <$ALERT_FROM>\",\"to\":[\"$ALERT_TO\"],\"subject\":\"⚠️ Servidor caído\",\"html\":\"<p>Fallo confirmado 3 veces seguidas (1 minuto):</p><ul>$down</ul><p>Si es WhatsApp, el bot no está contestando a los alumnos.</p>\"}"
+            jq -n --arg from "Vigilancia AURA <$ALERT_FROM>" --arg to "$ALERT_TO" --arg txt "$down" \
+              '{from:$from, to:[$to], subject:"⚠️ Servidor caído", text:("Fallo confirmado 3 veces seguidas (1 minuto):\n\n" + $txt + "\nSi es WhatsApp, el bot no está contestando a los alumnos.")}' \
+              | curl -s -o /dev/null https://api.resend.com/emails -H "Authorization: Bearer $RESEND_KEY" -H 'Content-Type: application/json' -d @-
             exit 1
           fi
           echo "todo responde"
